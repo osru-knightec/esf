@@ -14,7 +14,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.temporal.io/sdk/activity"
-	"go.temporal.io/sdk/temporal"
 
 	"github.com/mitkox/esf/internal/agentharness"
 	"github.com/mitkox/esf/internal/factoryartifacts"
@@ -445,10 +444,6 @@ type FinalizeInput struct {
 	// ReviewError is a non-fatal review-gate problem (a preview that could not
 	// be published), kept separate from SuspendError.
 	ReviewError string `json:"review_error,omitempty"`
-	// Grill* record the pre-agent clarification gate.
-	GrillConfigured bool   `json:"grill_configured,omitempty"`
-	GrillOutcome    string `json:"grill_outcome,omitempty"`
-	GrillError      string `json:"grill_error,omitempty"`
 	// Previews are the ingress URLs exposed for review.
 	Previews []PreviewLink `json:"previews,omitempty"`
 	// BudgetExceeded lists the ceilings the run crossed, computed by the
@@ -913,127 +908,6 @@ func (a *Activities) ApplyRuntimeNetwork(ctx context.Context, in ApplyRuntimeNet
 	return out, nil
 }
 
-// agentEnv builds the harness environment, resolving the operator-approved
-// model credential on the host. It is shared by every activity that runs the
-// harness so credential handling cannot diverge.
-func (a *Activities) agentEnv(harnessName, modelAPIKeyEnv string, base map[string]string) (map[string]string, error) {
-	env := make(map[string]string, len(base)+1)
-	for name, value := range base {
-		env[name] = value
-	}
-	managed := strings.EqualFold(strings.TrimSpace(a.cfg.Harnesses[harnessName].CredentialMode), cubeEgressCredentialMode)
-	if managed && strings.EqualFold(strings.TrimSpace(a.cfg.Harnesses[harnessName].Type), "opencode") {
-		env[agentharness.OpenCodeEgressKeyEnv] = "cube-egress-managed-placeholder"
-	}
-	if name := strings.TrimSpace(modelAPIKeyEnv); name != "" && managed {
-		env[name] = "cube-egress-managed-placeholder"
-	}
-	if name := strings.TrimSpace(modelAPIKeyEnv); name != "" && !managed {
-		value := os.Getenv(name)
-		if value == "" {
-			return nil, fmt.Errorf("resolved model credential environment variable %s is empty", name)
-		}
-		env[name] = value
-	}
-	return env, nil
-}
-
-// RunGrillInput asks the agent to inspect the repository and ask questions.
-type RunGrillInput struct {
-	RunID          string        `json:"run_id"`
-	SandboxID      string        `json:"sandbox_id"`
-	Harness        string        `json:"harness"`
-	Model          string        `json:"model,omitempty"`
-	ModelAPIKeyEnv string        `json:"model_api_key_env,omitempty"`
-	Task           string        `json:"task"`
-	MaxQuestions   int           `json:"max_questions"`
-	RepositoryDir  string        `json:"repository_dir"`
-	Timeout        time.Duration `json:"timeout"`
-}
-
-// RunGrillOutput carries the parsed questions.
-type RunGrillOutput struct {
-	Questions GrillQuestions `json:"questions"`
-	// Warning is a non-fatal problem, such as a working tree the read-only
-	// prompt did not keep clean.
-	Warning string `json:"warning,omitempty"`
-}
-
-// RunGrill runs the agent read-only to produce clarifying questions.
-//
-// The prompt, not a sandbox mount, enforces read-only analysis, so the working
-// tree is checked afterwards and any change is reported as a warning.
-func (a *Activities) RunGrill(ctx context.Context, in RunGrillInput) (RunGrillOutput, error) {
-	stopHeartbeat := startActivityHeartbeat(ctx)
-	defer stopHeartbeat()
-
-	harness, err := a.harnesses.Resolve(in.Harness)
-	if err != nil {
-		return RunGrillOutput{}, err
-	}
-	sb, err := a.provider.Reattach(ctx, in.SandboxID)
-	if err != nil {
-		return RunGrillOutput{}, err
-	}
-	env, err := a.agentEnv(in.Harness, in.ModelAPIKeyEnv, nil)
-	if err != nil {
-		return RunGrillOutput{}, err
-	}
-
-	result, err := harness.Run(ctx, sb, agentharness.Task{
-		RunID:         in.RunID,
-		Prompt:        BuildGrillPrompt(in.Task, in.MaxQuestions),
-		RepositoryDir: in.RepositoryDir,
-		Model:         in.Model,
-		Timeout:       in.Timeout,
-		Env:           env,
-	})
-	if err != nil {
-		return RunGrillOutput{}, fmt.Errorf("run grill: %w", err)
-	}
-	if result.ExitCode != 0 || result.TimedOut {
-		return RunGrillOutput{}, temporal.NewNonRetryableApplicationError(
-			fmt.Sprintf("grill agent failed (exit=%d timed_out=%t)", result.ExitCode, result.TimedOut), "GrillAgentFailed", nil)
-	}
-
-	questions, err := ParseGrillQuestions(result.Stdout, in.MaxQuestions)
-	if err != nil {
-		return RunGrillOutput{}, temporal.NewNonRetryableApplicationError(a.redactor.Redact(err.Error()), "GrillParseFailed", nil)
-	}
-	questions.GeneratedAt = time.Now().UTC()
-
-	out := RunGrillOutput{Questions: questions}
-	if status, statusErr := a.repos.Status(ctx, sb, in.RepositoryDir); statusErr != nil {
-		out.Warning = a.redactor.Redact("could not verify working tree after grill: " + statusErr.Error())
-	} else if strings.TrimSpace(status) != "" {
-		out.Warning = "grill modified the working tree despite the read-only prompt"
-	}
-
-	store, err := a.artifactFactory.ForRun(in.RunID)
-	if err != nil {
-		return RunGrillOutput{}, fmt.Errorf("open artifact store: %w", err)
-	}
-	if err := a.writeJSON(store, ArtifactGrillQuestions, questions); err != nil {
-		return RunGrillOutput{}, fmt.Errorf("write grill questions: %w", err)
-	}
-	return out, nil
-}
-
-// RecordClarificationInput persists the human's answers.
-type RecordClarificationInput struct {
-	RunID    string                `json:"run_id"`
-	Decision ClarificationDecision `json:"decision"`
-}
-
-// RecordClarification writes the redacted decision as run evidence.
-func (a *Activities) RecordClarification(ctx context.Context, in RecordClarificationInput) error {
-	store, err := a.artifactFactory.ForRun(in.RunID)
-	if err != nil {
-		return fmt.Errorf("open artifact store: %w", err)
-	}
-	return a.writeJSON(store, ArtifactClarification, in.Decision)
-}
-
 // RunAgent executes the coding agent inside the sandbox.
 //
 // Temporal's attempt number is recorded so that a retried agent run is visible
@@ -1054,9 +928,23 @@ func (a *Activities) RunAgent(ctx context.Context, in RunAgentInput) (RunAgentOu
 		return RunAgentOutput{}, err
 	}
 
-	env, err := a.agentEnv(in.Harness, in.ModelAPIKeyEnv, in.Env)
-	if err != nil {
-		return RunAgentOutput{}, err
+	env := make(map[string]string, len(in.Env)+1)
+	for name, value := range in.Env {
+		env[name] = value
+	}
+	managed := strings.EqualFold(strings.TrimSpace(a.cfg.Harnesses[in.Harness].CredentialMode), cubeEgressCredentialMode)
+	if managed && strings.EqualFold(strings.TrimSpace(a.cfg.Harnesses[in.Harness].Type), "opencode") {
+		env[agentharness.OpenCodeEgressKeyEnv] = "cube-egress-managed-placeholder"
+	}
+	if name := strings.TrimSpace(in.ModelAPIKeyEnv); name != "" && managed {
+		env[name] = "cube-egress-managed-placeholder"
+	}
+	if name := strings.TrimSpace(in.ModelAPIKeyEnv); name != "" && !managed {
+		value := os.Getenv(name)
+		if value == "" {
+			return RunAgentOutput{}, fmt.Errorf("resolved model credential environment variable %s is empty", name)
+		}
+		env[name] = value
 	}
 
 	result, err := harness.Run(ctx, sb, agentharness.Task{
@@ -1416,9 +1304,6 @@ func (a *Activities) FinalizeResult(ctx context.Context, in FinalizeInput) (Fina
 		ReviewOutcome:           in.ReviewOutcome,
 		ReviewNote:              a.redactor.Redact(in.ReviewNote),
 		ReviewError:             a.redactor.Redact(in.ReviewError),
-		GrillConfigured:         in.GrillConfigured,
-		GrillOutcome:            in.GrillOutcome,
-		GrillError:              a.redactor.Redact(in.GrillError),
 		Previews:                in.Previews,
 		BudgetExceeded:          in.BudgetExceeded,
 		Hardening:               in.Hardening,

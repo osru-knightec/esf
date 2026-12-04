@@ -525,8 +525,6 @@ var allowedArtifactExact = map[string]bool{
 	factory.ArtifactAgentPrompt:        true,
 	factory.ArtifactAgentStdout:        true,
 	factory.ArtifactAgentStderr:        true,
-	factory.ArtifactGrillQuestions:     true,
-	factory.ArtifactClarification:      true,
 	factory.ArtifactVerificationResult: true,
 	factory.ArtifactEgressProbe:        true,
 	factory.ArtifactBehavior:           true,

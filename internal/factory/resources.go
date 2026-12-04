@@ -257,29 +257,6 @@ type ReviewConfig struct {
 	Suspend bool `toml:"suspend"`
 }
 
-// DefaultGrillTimeout bounds how long a run waits for clarification answers.
-const DefaultGrillTimeout = 24 * time.Hour
-
-// DefaultGrillMaxQuestions is the default cap on clarifying questions.
-const DefaultGrillMaxQuestions = 6
-
-// GrillConfig controls the pre-agent clarification gate.
-//
-// The grill lets the agent read the checked-out repository read-only and ask a
-// human a few structured questions before it starts changing code. It is off
-// by default because an unconfigured gate would park runs waiting for a human.
-type GrillConfig struct {
-	// Enabled turns the gate on for every run that does not override it.
-	Enabled bool `toml:"enabled"`
-	// Timeout bounds how long a run waits for answers. Unanswered runs end
-	// without running the coding agent.
-	Timeout tomlx.Duration `toml:"timeout"`
-	// Suspend checkpoints the sandbox while waiting, when the provider can.
-	Suspend bool `toml:"suspend"`
-	// MaxQuestions caps the questions asked. Zero uses the default.
-	MaxQuestions int `toml:"max_questions"`
-}
-
 // ScopeConfig is a tenancy boundary.
 //
 // The AX analogue is an atespace: every resource lives inside one, and a caller
@@ -345,12 +322,6 @@ type ResolvedResources struct {
 	Review bool `json:"review"`
 	// ReviewTimeout bounds a paused run.
 	ReviewTimeout DurationJSON `json:"review_timeout,omitempty"`
-	// Grill is the effective pre-agent clarification setting, with its resolved
-	// bounds so workflow code never reads the live config.
-	Grill             bool         `json:"grill,omitempty"`
-	GrillTimeout      DurationJSON `json:"grill_timeout,omitempty"`
-	GrillSuspend      bool         `json:"grill_suspend,omitempty"`
-	GrillMaxQuestions int          `json:"grill_max_questions,omitempty"`
 	// PreviewPorts exposed when a run pauses.
 	PreviewPorts []int `json:"preview_ports,omitempty"`
 	// Suspend requests checkpointing while paused.
@@ -539,22 +510,6 @@ func (c Config) ResolveResources(req RunRequest) (ResolvedResources, error) {
 		review = *req.Review
 	}
 	out.Review = review
-	out.Grill = c.Grill.Enabled
-	if req.Grill != nil {
-		out.Grill = *req.Grill
-	}
-	if out.Grill {
-		timeout := c.Grill.Timeout.Std()
-		if timeout <= 0 {
-			timeout = DefaultGrillTimeout
-		}
-		out.GrillTimeout = DurationJSON(timeout)
-		out.GrillSuspend = c.Grill.Suspend
-		out.GrillMaxQuestions = c.Grill.MaxQuestions
-		if out.GrillMaxQuestions <= 0 {
-			out.GrillMaxQuestions = DefaultGrillMaxQuestions
-		}
-	}
 	out.AllowPreview = c.Sandbox.AllowPreview
 	out.Hardening = ResolvedHardening{
 		BehaviorMonitorEnabled:    c.Hardening.BehaviorMonitorEnabled(),

@@ -7,7 +7,6 @@ package main
 //	factory apply -f spec.toml     submit a run from a reviewed manifest
 //	factory delete <kind> <name>   remove a resource that can safely be removed
 //	factory review <run-id>        answer a paused run's review gate
-//	factory clarify <run-id>       answer a run's pre-agent grill questions
 //	factory attach <run-id>        run an operator command inside a sandbox
 //	factory preview <run-id>       publish a sandbox port for human review
 //
@@ -58,7 +57,6 @@ type runSpec struct {
 	VerificationProfile string   `json:"verification_profile" toml:"verification_profile"`
 	SandboxTemplate     string   `json:"sandbox_template" toml:"sandbox_template"`
 	Review              *bool    `json:"review" toml:"review"`
-	Grill               *bool    `json:"grill" toml:"grill"`
 	AgentTimeout        string   `json:"agent_timeout" toml:"agent_timeout"`
 	RunTimeout          string   `json:"total_timeout" toml:"total_timeout"`
 	Tags                []string `json:"tags" toml:"tags"`
@@ -705,7 +703,6 @@ func runRequestFromSpec(cfg factory.Config, spec runSpec) (factory.RunRequest, e
 		VerificationProfile: spec.VerificationProfile,
 		SandboxTemplate:     spec.SandboxTemplate,
 		Review:              spec.Review,
-		Grill:               spec.Grill,
 		AgentTimeout:        cfg.Limits.AgentTimeout.Std(),
 		VerificationTimeout: cfg.Limits.VerificationTimeout.Std(),
 		TotalTimeout:        cfg.Limits.TotalTimeout.Std(),
@@ -891,113 +888,6 @@ that references the reviewed run as its parent.`,
 	cmd.Flags().BoolVar(&approve, "approve", false, "approve the change")
 	cmd.Flags().BoolVar(&reject, "reject", false, "reject the change (requires --note)")
 	cmd.Flags().StringVar(&note, "note", "", "reviewer note; becomes the rework instruction on rejection")
-	return cmd
-}
-
-// ── clarify ─────────────────────────────────────────────────────────────────
-
-func newClarifyCommand(configPath *string) *cobra.Command {
-	var (
-		answersFile string
-		answers     []string
-		note        string
-		cancel      bool
-		actor       string
-	)
-	cmd := &cobra.Command{
-		Use:   "clarify <run-id> [--answers-file file.json] [--answer id=text ...] [--note text] [--cancel]",
-		Short: "Answer a run's pre-agent grill questions",
-		Long: `Answer the clarifying questions a run asked before the coding agent starts.
-
-Questions are in the run status (factory status) and in agent/grill-questions.json.
---answers-file reads a ClarificationDecision JSON document; --answer, --note and
---actor are applied on top of it. --cancel ends the run without running the agent.`,
-		Args:         cobra.ExactArgs(1),
-		SilenceUsage: true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			runID := args[0]
-
-			decision := factory.ClarificationDecision{Proceed: true}
-			if answersFile != "" {
-				data, err := os.ReadFile(answersFile)
-				if err != nil {
-					return fmt.Errorf("read answers file: %w", err)
-				}
-				if err := json.Unmarshal(data, &decision); err != nil {
-					return fmt.Errorf("parse answers file: %w", err)
-				}
-			}
-			for _, raw := range answers {
-				id, value, ok := strings.Cut(raw, "=")
-				if !ok || strings.TrimSpace(id) == "" {
-					return fmt.Errorf("--answer %q must be id=value", raw)
-				}
-				decision.Answers = append(decision.Answers, factory.ClarificationAnswer{QuestionID: strings.TrimSpace(id), Answer: value})
-			}
-			if note != "" {
-				decision.Note = note
-			}
-			if actor != "" {
-				decision.Actor = actor
-			}
-			if cancel {
-				decision.Proceed = false
-			}
-			if decision.Proceed && len(decision.Answers) == 0 {
-				return fmt.Errorf("provide --answers-file or at least one --answer, or use --cancel")
-			}
-			decision.DecidedAt = time.Now().UTC()
-
-			cfg, err := loadConfig(*configPath)
-			if err != nil {
-				return err
-			}
-			runtime, err := factory.NewRuntime(ctx, factory.RuntimeOptions{Config: cfg})
-			if err != nil {
-				return err
-			}
-			defer runtime.Close(ctx)
-			temporalClient, err := runtime.TemporalClient()
-			if err != nil {
-				return err
-			}
-			defer temporalClient.Close()
-
-			entry := factory.AuditEntry{
-				Action:  factory.AuditClarificationDecision,
-				RunID:   runID,
-				Outcome: factory.AuditOutcomeAttempted,
-				Detail:  map[string]any{"proceed": decision.Proceed, "answers": len(decision.Answers)},
-			}
-			if err := auditOperatorAction(ctx, runtime, runID, entry); err != nil {
-				return fmt.Errorf("record clarification attempt: %w", err)
-			}
-			if err := temporalClient.SignalWorkflow(ctx, factory.WorkflowIDForRun(runID), "", factory.ClarificationSignalName, decision); err != nil {
-				entry.Outcome = string(factory.OutcomeFailed)
-				entry.Error = err.Error()
-				if auditErr := auditOperatorAction(ctx, runtime, runID, entry); auditErr != nil {
-					return fmt.Errorf("signal clarification: %v; record audit outcome: %w", err, auditErr)
-				}
-				return fmt.Errorf("signal clarification: %w", err)
-			}
-			entry.Outcome = string(factory.OutcomeSuccess)
-			if err := auditOperatorAction(ctx, runtime, runID, entry); err != nil {
-				return fmt.Errorf("record clarification outcome: %w", err)
-			}
-			if decision.Proceed {
-				fmt.Println("clarification sent: proceeding")
-			} else {
-				fmt.Println("clarification sent: run cancelled")
-			}
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&answersFile, "answers-file", "", "JSON file containing a ClarificationDecision")
-	cmd.Flags().StringArrayVar(&answers, "answer", nil, "answer as question-id=text (repeatable)")
-	cmd.Flags().StringVar(&note, "note", "", "additional note passed to the agent")
-	cmd.Flags().BoolVar(&cancel, "cancel", false, "cancel the run instead of answering")
-	cmd.Flags().StringVar(&actor, "actor", "", "who is answering (attribution only)")
 	return cmd
 }
 
