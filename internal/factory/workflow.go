@@ -1,6 +1,7 @@
 package factory
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -53,8 +54,14 @@ type RunStatus struct {
 	AgentOutcome  Outcome       `json:"agent_result"`
 	VerifyOutcome Outcome       `json:"verification_result"`
 	Intake        *IntakeResult `json:"intake,omitempty"`
-	Error         string        `json:"error,omitempty"`
-	SandboxGone   bool          `json:"sandbox_destroyed"`
+	// GrillQuestions are the pending clarifying questions while the run is in
+	// AWAITING_CLARIFICATION.
+	GrillQuestions  *GrillQuestions `json:"grill_questions,omitempty"`
+	GrillConfigured bool            `json:"grill_configured,omitempty"`
+	GrillOutcome    string          `json:"grill_outcome,omitempty"`
+	GrillError      string          `json:"grill_error,omitempty"`
+	Error           string          `json:"error,omitempty"`
+	SandboxGone     bool            `json:"sandbox_destroyed"`
 	// ChangeID is the durable work item this run belongs to.
 	ChangeID string `json:"change_id,omitempty"`
 	// Scope is the tenancy boundary the run executes under.
@@ -112,7 +119,12 @@ type workflowState struct {
 	reviewRequested bool
 	// reviewError holds a non-fatal gate problem (a preview that could not be
 	// published); suspendError stays specific to the checkpoint.
-	reviewError    string
+	reviewError string
+	// grill* record the pre-agent clarification gate.
+	grillRequested bool
+	grillOutcome   string
+	grillError     string
+	agentPrompt    string
 	previews       []PreviewLink
 	reviewPorts    []int
 	budgetExceeded []string
@@ -497,6 +509,16 @@ func (s *workflowState) run(ctx workflow.Context, acts *Activities, req RunReque
 		}
 	}
 
+	// ── 5b. Pre-agent clarification (grill) ────────────────────────────────
+	// Gated by a version marker so histories recorded before the grill existed
+	// replay unchanged.
+	s.agentPrompt = req.Task
+	if workflow.GetVersion(ctx, "grill-gate", workflow.DefaultVersion, 1) != workflow.DefaultVersion && s.resources.Grill {
+		if err := s.grillGate(ctx, acts, req); err != nil {
+			return err
+		}
+	}
+
 	// ── 6. Run the coding agent ─────────────────────────────────────────────
 	s.status.CurrentStep = "agent.run"
 	var agentOut RunAgentOutput
@@ -512,7 +534,7 @@ func (s *workflowState) run(ctx workflow.Context, acts *Activities, req RunReque
 		Harness:        req.AgentHarness,
 		Model:          agentModel,
 		ModelAPIKeyEnv: s.resources.ModelAPIKeyEnv,
-		Prompt:         req.Task,
+		Prompt:         s.agentPrompt,
 		RepositoryDir:  req.EffectiveRepositoryDir(),
 		Timeout:        req.AgentTimeout,
 	}).Get(ctx, &agentOut)
@@ -872,6 +894,180 @@ func (s *workflowState) recordAlert(
 		return
 	}
 	s.alerts = append(s.alerts, out.Record)
+}
+
+// grillGate runs the pre-agent clarification step.
+//
+// A grill that cannot produce questions is non-fatal: the run continues with
+// the original task and the failure is recorded. A human who cancels, a
+// timeout or a workflow cancellation ends the run before the coding agent
+// runs, because proceeding on unanswered questions defeats the gate.
+func (s *workflowState) grillGate(ctx workflow.Context, acts *Activities, req RunRequest) error {
+	s.grillRequested = true
+	s.status.GrillConfigured = true
+	s.status.CurrentStep = "grill.run"
+
+	agentModel := req.AgentModel
+	if s.resources.ModelID != "" {
+		agentModel = s.resources.ModelID
+	}
+	opts := noRetry()
+	opts.StartToCloseTimeout = req.AgentTimeout + time.Minute
+	var grill RunGrillOutput
+	if err := executeActivity(ctx, acts.RunGrill, opts, RunGrillInput{
+		RunID:          req.RunID,
+		SandboxID:      s.sandboxID,
+		Harness:        req.AgentHarness,
+		Model:          agentModel,
+		ModelAPIKeyEnv: s.resources.ModelAPIKeyEnv,
+		Task:           req.Task,
+		MaxQuestions:   s.resources.GrillMaxQuestions,
+		RepositoryDir:  req.EffectiveRepositoryDir(),
+		Timeout:        req.AgentTimeout,
+	}).Get(ctx, &grill); err != nil {
+		if isCancellation(err) || ctx.Err() != nil {
+			s.grillOutcome = GrillOutcomeCancelled
+			s.status.GrillOutcome = s.grillOutcome
+			s.status.State = StateCancelled
+			return fmt.Errorf("run cancelled during grill: %w", err)
+		}
+		s.grillOutcome = GrillOutcomeFailed
+		s.grillError = appendError(s.grillError, err.Error())
+		s.syncGrillStatus()
+		s.setCondition(ctx, ConditionClarified, ConditionUnknown, "GrillFailed", err.Error())
+		return nil
+	}
+	if grill.Warning != "" {
+		s.grillError = appendError(s.grillError, grill.Warning)
+	}
+	if len(grill.Questions.Questions) == 0 {
+		s.grillOutcome = GrillOutcomeSkipped
+		s.syncGrillStatus()
+		s.setCondition(ctx, ConditionClarified, ConditionUnknown, "NoQuestions", "")
+		return nil
+	}
+
+	questions := grill.Questions
+	s.status.State = StateAwaitingClarification
+	s.status.CurrentStep = "grill.awaiting"
+	s.status.GrillQuestions = &questions
+	s.syncGrillStatus()
+	s.setCondition(ctx, ConditionClarified, ConditionFalse, "AwaitingClarification",
+		"timeout="+s.resources.GrillTimeout.Std().String())
+
+	suspended := false
+	if s.resources.GrillSuspend {
+		var out SandboxLifecycleOutput
+		if err := executeActivity(ctx, acts.SuspendSandbox, infraRetry(), SandboxLifecycleInput{
+			RunID: req.RunID, SandboxID: s.sandboxID, Reason: "grill gate",
+		}).Get(ctx, &out); err != nil {
+			s.suspendOutcome = OutcomeFailed
+			s.suspendError = appendError(s.suspendError, err.Error())
+		} else {
+			s.suspendOutcome = out.Outcome
+			suspended = out.Outcome == OutcomeSuccess
+			if out.Error != "" {
+				s.suspendError = appendError(s.suspendError, out.Error)
+			}
+		}
+	}
+
+	decision, outcome := waitForClarification(ctx, s.resources.GrillTimeout.Std())
+	switch outcome {
+	case GrillOutcomeTimeout:
+		s.grillOutcome = GrillOutcomeTimeout
+		s.status.CurrentStep = "grill.timeout"
+		s.status.State = StateCancelled
+		s.status.GrillQuestions = nil
+		s.syncGrillStatus()
+		s.setCondition(ctx, ConditionClarified, ConditionFalse, "Timeout", "no answers before timeout")
+		return errors.New("clarification timed out; coding agent was not run")
+	case GrillOutcomeCancelled:
+		s.grillOutcome = GrillOutcomeCancelled
+		s.status.CurrentStep = "grill.cancelled"
+		s.status.State = StateCancelled
+		s.status.GrillQuestions = nil
+		s.syncGrillStatus()
+		s.setCondition(ctx, ConditionClarified, ConditionFalse, "Cancelled", decision.Note)
+		return errors.New("clarification cancelled; coding agent was not run")
+	}
+
+	if suspended {
+		var resumed SandboxLifecycleOutput
+		err := executeActivity(ctx, acts.ResumeSandbox, infraRetry(), SandboxLifecycleInput{
+			RunID: req.RunID, SandboxID: s.sandboxID, Reason: "grill gate complete",
+		}).Get(ctx, &resumed)
+		if err == nil && resumed.Outcome != OutcomeSuccess {
+			reason := resumed.Error
+			if reason == "" {
+				reason = "resume did not report success"
+			}
+			err = errors.New(reason)
+		}
+		if err != nil {
+			s.resumeFailed = true
+			s.suspendError = appendError(s.suspendError, "resume: "+err.Error())
+			s.setCondition(ctx, ConditionClarified, ConditionFalse, "ResumeFailed", err.Error())
+			s.status.State = StateInfrastructureFailed
+			return fmt.Errorf("resume sandbox after clarification: %w", err)
+		}
+	}
+
+	// Persisting the answers is evidence, not a precondition: the answers are
+	// already in the prompt the agent receives.
+	if err := executeActivity(ctx, acts.RecordClarification, infraRetry(), RecordClarificationInput{
+		RunID: req.RunID, Decision: decision,
+	}).Get(ctx, nil); err != nil {
+		s.grillError = appendError(s.grillError, "record clarification: "+err.Error())
+	}
+
+	s.grillOutcome = GrillOutcomeCompleted
+	s.agentPrompt = AppendClarificationToPrompt(req.Task, questions, decision)
+	s.status.State = StateRunning
+	s.status.GrillQuestions = nil
+	s.syncGrillStatus()
+	s.setCondition(ctx, ConditionClarified, ConditionTrue, "Answered",
+		fmt.Sprintf("answers=%d", len(decision.Answers)))
+	return nil
+}
+
+func (s *workflowState) syncGrillStatus() {
+	s.status.GrillOutcome = s.grillOutcome
+	s.status.GrillError = s.grillError
+}
+
+// waitForClarification blocks until an answer, a timeout or cancellation. A
+// decision with Proceed false is reported as cancelled.
+func waitForClarification(ctx workflow.Context, timeout time.Duration) (ClarificationDecision, string) {
+	if timeout <= 0 {
+		timeout = DefaultGrillTimeout
+	}
+	signal := workflow.GetSignalChannel(ctx, ClarificationSignalName)
+	timerCtx, cancelTimer := workflow.WithCancel(ctx)
+	defer cancelTimer()
+	timer := workflow.NewTimer(timerCtx, timeout)
+
+	var decision ClarificationDecision
+	outcome := GrillOutcomeCompleted
+	workflow.NewSelector(ctx).
+		AddReceive(signal, func(ch workflow.ReceiveChannel, _ bool) {
+			ch.Receive(ctx, &decision)
+			if !decision.Proceed {
+				outcome = GrillOutcomeCancelled
+			}
+		}).
+		AddFuture(timer, func(f workflow.Future) {
+			if f.Get(ctx, nil) != nil {
+				outcome = GrillOutcomeCancelled
+				return
+			}
+			outcome = GrillOutcomeTimeout
+		}).
+		AddReceive(ctx.Done(), func(workflow.ReceiveChannel, bool) {
+			outcome = GrillOutcomeCancelled
+		}).
+		Select(ctx)
+	return decision, outcome
 }
 
 // reviewGate pauses a run for a human decision.
@@ -1241,6 +1437,9 @@ func finalizeRun(
 		ReviewOutcome:           state.reviewOutcome,
 		ReviewNote:              state.reviewNote,
 		ReviewError:             state.reviewError,
+		GrillConfigured:         state.grillRequested,
+		GrillOutcome:            state.grillOutcome,
+		GrillError:              state.grillError,
 		Previews:                state.previews,
 		BudgetExceeded:          state.budgetExceeded,
 		Hardening: &HardeningEvidence{

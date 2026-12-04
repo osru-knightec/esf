@@ -69,6 +69,8 @@ type Config struct {
 
 	// Review configures the human review gate.
 	Review ReviewConfig `toml:"review"`
+	// Grill configures the pre-agent clarification gate.
+	Grill GrillConfig `toml:"grill"`
 	// Intake is an optional host-side advisory, never an execution policy.
 	Intake IntakeConfig `toml:"intake"`
 
@@ -312,6 +314,12 @@ func Default() Config {
 			Enabled: false,
 			Timeout: tomlx.FromStd(DefaultReviewTimeout),
 			Suspend: true,
+		},
+		Grill: GrillConfig{
+			Enabled:      false,
+			Timeout:      tomlx.FromStd(DefaultGrillTimeout),
+			Suspend:      true,
+			MaxQuestions: DefaultGrillMaxQuestions,
 		},
 		Intake: IntakeConfig{Model: "jev-latest", Timeout: tomlx.FromStd(15 * time.Second)},
 		Hardening: HardeningConfig{
@@ -589,6 +597,12 @@ func (c Config) Validate() error {
 				problems = append(problems, fmt.Sprintf("scope %q: unknown harness %q", name, h))
 			}
 		}
+	}
+	if c.Grill.Timeout < 0 {
+		problems = append(problems, "grill.timeout must not be negative")
+	}
+	if c.Grill.MaxQuestions < 0 || c.Grill.MaxQuestions > 12 {
+		problems = append(problems, "grill.max_questions must be between 0 and 12")
 	}
 	if c.Review.Timeout < 0 {
 		problems = append(problems, "review.timeout must not be negative")

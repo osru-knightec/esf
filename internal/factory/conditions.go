@@ -42,6 +42,8 @@ const (
 	ConditionArtifactsCollected ConditionType = "ArtifactsCollected"
 	// ConditionReviewPaused reports that the run is waiting on a human.
 	ConditionReviewPaused ConditionType = "ReviewPaused"
+	// ConditionClarified reports whether the pre-agent grill questions were answered.
+	ConditionClarified ConditionType = "Clarified"
 	// ConditionCleanupVerified reports that no sandbox belonging to the run remains.
 	ConditionCleanupVerified ConditionType = "CleanupVerified"
 	// ConditionEvidenceWritten reports that the durable manifest was persisted.

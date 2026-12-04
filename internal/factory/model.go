@@ -45,6 +45,10 @@ const (
 	// run is NOT finished: it resumes, or the gate times out and it continues
 	// down the normal path.
 	StatePaused RunState = "PAUSED"
+	// StateAwaitingClarification means the pre-agent grill gate asked the human
+	// structured questions and the run is waiting for answers. The coding agent
+	// has not run.
+	StateAwaitingClarification RunState = "AWAITING_CLARIFICATION"
 	// StateAgentFailed means the coding agent exited non-zero or timed out.
 	StateAgentFailed RunState = "AGENT_FAILED"
 	// StateVerificationFailed means the agent reported success but a mandatory
@@ -88,7 +92,7 @@ const (
 // Valid reports whether s is a known state.
 func (s RunState) Valid() bool {
 	switch s {
-	case StateRequested, StateRunning, StatePaused, StateAgentFailed, StateVerificationFailed,
+	case StateRequested, StateRunning, StatePaused, StateAwaitingClarification, StateAgentFailed, StateVerificationFailed,
 		StateSucceeded, StateCancelled, StateInfrastructureFailed, StateInvalidRequest,
 		StateBlocked, StateQuarantined, StateGateTampered, StateEgressUnverified, StateRejected:
 		return true
@@ -225,6 +229,12 @@ type RunManifest struct {
 	// "the sandbox was not checkpointed" and "a preview was unavailable" are
 	// never conflated.
 	ReviewError string `json:"review_error,omitempty"`
+	// GrillConfigured reports that the pre-agent clarification gate was part of
+	// this run. GrillOutcome records how it ended (COMPLETED, CANCELLED,
+	// TIMEOUT, SKIPPED or FAILED) and GrillError a non-fatal problem.
+	GrillConfigured bool   `json:"grill_configured,omitempty"`
+	GrillOutcome    string `json:"grill_outcome,omitempty"`
+	GrillError      string `json:"grill_error,omitempty"`
 	// Previews are the ingress URLs exposed for human review, recorded as
 	// evidence because they were a deliberate exposure of the sandbox.
 	Previews []PreviewLink `json:"previews,omitempty"`
@@ -288,6 +298,8 @@ const (
 	ArtifactAgentStderr        = "agent/stderr.log"
 	ArtifactAgentResult        = "agent/result.json"
 	ArtifactAgentPrompt        = "agent/prompt.txt"
+	ArtifactGrillQuestions     = "agent/grill-questions.json"
+	ArtifactClarification      = "agent/clarification.json"
 	ArtifactVerificationResult = "verification/result.json"
 	ArtifactBaseline           = "baseline.json"
 	// ArtifactAudit is the append-only audit trail for operator actions that
@@ -353,6 +365,8 @@ type RunRequest struct {
 	// Review, when set, overrides the factory-wide review gate for this run.
 	// A pointer is used so "unset" inherits instead of silently disabling.
 	Review *bool `json:"review,omitempty"`
+	// Grill, when set, overrides the factory-wide pre-agent clarification gate.
+	Grill *bool `json:"grill,omitempty"`
 
 	// ── Durable work item ───────────────────────────────────────────────────
 

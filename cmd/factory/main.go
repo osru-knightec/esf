@@ -74,6 +74,7 @@ verification, one verified patch out.`,
 		newApplyCommand(&configPath),
 		newDeleteCommand(&configPath),
 		newReviewCommand(&configPath),
+		newClarifyCommand(&configPath),
 		newAttachCommand(&configPath),
 		newPreviewCommand(&configPath),
 		newStatusCommand(&configPath),
@@ -133,6 +134,7 @@ func newRunCommand(configPath *string) *cobra.Command {
 		changeID  string
 		parentRun string
 		review    bool
+		grill     bool
 	)
 
 	cmd := &cobra.Command{
@@ -209,6 +211,9 @@ execute an arbitrary program.`,
 			}
 			if cmd.Flags().Changed("review") {
 				req.Review = &review
+			}
+			if cmd.Flags().Changed("grill") {
+				req.Grill = &grill
 			}
 			if agentTO > 0 {
 				req.AgentTimeout = agentTO
@@ -287,6 +292,7 @@ execute an arbitrary program.`,
 	cmd.Flags().StringVar(&changeID, "change", "", "attach the run to a durable change (default: the run itself)")
 	cmd.Flags().StringVar(&parentRun, "parent-run", "", "run this one reworks (lineage evidence)")
 	cmd.Flags().BoolVar(&review, "review", false, "pause for human review before finalizing")
+	cmd.Flags().BoolVar(&grill, "grill", false, "ask clarifying questions before the coding agent runs")
 	return cmd
 }
 

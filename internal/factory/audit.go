@@ -39,6 +39,8 @@ const (
 	AuditResume AuditAction = "resume"
 	// AuditReviewDecision records a human decision sent to a paused run.
 	AuditReviewDecision AuditAction = "review-decision"
+	// AuditClarificationDecision records answers sent to a run's grill gate.
+	AuditClarificationDecision AuditAction = "clarification-decision"
 )
 
 // AuditEntry is one privileged action.
