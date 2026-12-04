@@ -562,13 +562,17 @@ func (s *dockerSandbox) ID() string       { return s.id }
 func (s *dockerSandbox) Template() string { return s.template }
 
 func (s *dockerSandbox) bootstrapContainer(ctx context.Context) error {
-	// Ensure /workspace exists and has right ownership when running as non-root.
-	setupCmd := "mkdir -p /workspace"
-	if user := strings.TrimSpace(s.provider.cfg.User); user != "" && user != "0" && user != "0:0" && user != "root" {
-		setupCmd += " && chown " + quoteShell(user) + " /workspace"
-	}
-	if _, stderr, err := s.provider.runDocker(ctx, nil, "exec", "-u", "0", s.id, "/bin/sh", "-c", setupCmd); err != nil {
-		return fmt.Errorf("prepare /workspace: %w (%s)", err, strings.TrimSpace(stderr))
+	// Only create/chown /workspace when it is not already writable by the
+	// container's configured user (under --cap-drop=ALL, CAP_CHOWN is absent
+	// even for uid 0, so a pre-owned /workspace must not fail on chown).
+	if _, _, err := s.provider.runDocker(ctx, nil, "exec", s.id, "/bin/sh", "-c", "test -d /workspace && test -w /workspace"); err != nil {
+		setupCmd := "mkdir -p /workspace"
+		if user := strings.TrimSpace(s.provider.cfg.User); user != "" && user != "0" && user != "0:0" && user != "root" {
+			setupCmd += " && chown " + quoteShell(user) + " /workspace"
+		}
+		if _, stderr, mkErr := s.provider.runDocker(ctx, nil, "exec", "-u", "0", s.id, "/bin/sh", "-c", setupCmd); mkErr != nil {
+			return fmt.Errorf("prepare /workspace: %w (%s)", mkErr, strings.TrimSpace(stderr))
+		}
 	}
 	if s.internalNet != "" {
 		return s.refreshCABundle(ctx)
