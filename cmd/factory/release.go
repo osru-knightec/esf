@@ -19,7 +19,6 @@ import (
 	"github.com/mitkox/esf/internal/factory"
 	"github.com/mitkox/esf/internal/releaseinfo"
 	"github.com/mitkox/esf/internal/sandbox"
-	"github.com/mitkox/esf/internal/sandbox/cube"
 	"github.com/spf13/cobra"
 )
 
@@ -206,7 +205,7 @@ func newAgentsCommand(configPath *string) *cobra.Command {
 			}
 			if h.Preinstalled {
 				if templateSandbox == nil {
-					provider, err := cube.New(cfg.Cube)
+					provider, err := cfg.NewSandboxProvider(nil)
 					if err != nil {
 						return err
 					}

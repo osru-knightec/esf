@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/mitkox/esf/internal/factory"
 	"github.com/mitkox/esf/internal/sandbox"
-	"github.com/mitkox/esf/internal/sandbox/cube"
 )
 
 // liveService owns the console's bounded, read-only views of the live system:
@@ -36,7 +36,7 @@ type liveService struct {
 	snapshotAt time.Time
 	runRefresh chan struct{}
 
-	provider       *cube.Provider
+	provider       sandbox.Provider
 	providerErr    error
 	providerAt     time.Time
 	sandboxCache   sandboxSnapshot
@@ -82,6 +82,10 @@ func (l *liveService) close() {
 		l.client.Close()
 		l.client = nil
 	}
+	if closer, ok := l.provider.(interface{ Close() error }); ok {
+		_ = closer.Close()
+	}
+	l.provider = nil
 }
 
 func (l *liveService) temporalClient(ctx context.Context) (temporalclient.Client, error) {
@@ -276,12 +280,12 @@ func (l *liveService) sandboxes(ctx context.Context) sandboxSnapshot {
 			l.mu.Unlock()
 			return sandboxSnapshot{Error: err.Error()}
 		}
-		provider, err := cube.New(l.cfg.Cube)
+		provider, err := l.cfg.NewSandboxProvider(nil)
 		if err != nil {
 			l.providerErr = err
 			l.providerAt = l.now()
 			l.mu.Unlock()
-			return sandboxSnapshot{Error: "CubeSandbox is not configured correctly: " + err.Error()}
+			return sandboxSnapshot{Error: fmt.Sprintf("Sandbox provider (%s) is not configured correctly: %s", l.cfg.EffectiveSandboxProvider(), err.Error())}
 		}
 		l.provider = provider
 		l.providerErr = nil
@@ -293,7 +297,7 @@ func (l *liveService) sandboxes(ctx context.Context) sandboxSnapshot {
 	defer cancel()
 	infos, err := provider.List(callCtx)
 	if err != nil {
-		return l.storeSandboxes(sandboxSnapshot{Error: "CubeSandbox inventory unavailable: " + err.Error()})
+		return l.storeSandboxes(sandboxSnapshot{Error: fmt.Sprintf("%s sandbox inventory unavailable: %s", provider.Name(), err.Error())})
 	}
 	return l.storeSandboxes(sandboxSnapshot{Available: true, CheckedAt: l.now().UTC(), Sandboxes: infos})
 }

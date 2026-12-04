@@ -214,7 +214,7 @@ execute an arbitrary program.`,
 				req.AgentTimeout = agentTO
 			}
 			if req.SandboxTemplate == "" {
-				req.SandboxTemplate = cfg.Cube.TemplateID
+				req.SandboxTemplate = cfg.DefaultSandboxTemplate()
 			}
 
 			runtime, err := factory.NewRuntime(ctx, factory.RuntimeOptions{Config: cfg})
@@ -663,11 +663,17 @@ func newDoctorCommand(configPath *string) *cobra.Command {
 				return err
 			}
 			fmt.Println("Configuration:")
-			fmt.Printf("  data dir:        %s\n", cfg.Storage.DataDir)
-			fmt.Printf("  cube api:        %s\n", cfg.Cube.APIURL)
-			fmt.Printf("  cube template:   %s\n", cfg.Cube.TemplateID)
-			fmt.Printf("  cube api key:    %s\n", redacted(cfg.Cube.APIKey))
-			fmt.Printf("  temporal:        %s (namespace %s)\n", cfg.Temporal.HostPort, cfg.Temporal.Namespace)
+			fmt.Printf("  data dir:         %s\n", cfg.Storage.DataDir)
+			fmt.Printf("  sandbox provider: %s\n", cfg.EffectiveSandboxProvider())
+			if cfg.EffectiveSandboxProvider() == "docker" {
+				fmt.Printf("  docker image:     %s\n", cfg.Docker.Image)
+				fmt.Printf("  egress proxy:     %v\n", cfg.Docker.EgressProxyEnabled())
+			} else {
+				fmt.Printf("  cube api:         %s\n", cfg.Cube.APIURL)
+				fmt.Printf("  cube template:    %s\n", cfg.Cube.TemplateID)
+				fmt.Printf("  cube api key:     %s\n", redacted(cfg.Cube.APIKey))
+			}
+			fmt.Printf("  temporal:         %s (namespace %s)\n", cfg.Temporal.HostPort, cfg.Temporal.Namespace)
 			fmt.Printf("  task queue:      %s\n", cfg.Temporal.TaskQueue)
 			fmt.Printf("  remote repos:    %v\n", cfg.Repositories.Allowed)
 			fmt.Println()
@@ -693,7 +699,7 @@ func newDoctorCommand(configPath *string) *cobra.Command {
 			}
 			fmt.Println()
 
-			fmt.Println("CubeSandbox:")
+			fmt.Printf("Sandbox (%s):\n", cfg.EffectiveSandboxProvider())
 			if offline {
 				fmt.Println("  [skip] connectivity check disabled (--offline)")
 			} else if runtime, err := factory.NewRuntime(ctx, factory.RuntimeOptions{Config: cfg}); err == nil {
@@ -703,7 +709,7 @@ func newDoctorCommand(configPath *string) *cobra.Command {
 					problems++
 				} else {
 					fmt.Printf("  [ok]   provider %s reachable, template %s exists\n",
-						runtime.Provider.Name(), cfg.Cube.TemplateID)
+						runtime.Provider.Name(), cfg.DefaultSandboxTemplate())
 					if infos, err := runtime.Provider.List(ctx); err == nil {
 						fmt.Printf("  [ok]   %d live sandbox(es)\n", len(infos))
 						for _, info := range infos {

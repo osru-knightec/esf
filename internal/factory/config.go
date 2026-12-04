@@ -2,6 +2,7 @@ package factory
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +13,9 @@ import (
 	"github.com/mitkox/esf/internal/agentharness"
 	artifacts "github.com/mitkox/esf/internal/factoryartifacts"
 	"github.com/mitkox/esf/internal/repository"
+	"github.com/mitkox/esf/internal/sandbox"
 	"github.com/mitkox/esf/internal/sandbox/cube"
+	"github.com/mitkox/esf/internal/sandbox/docker"
 	"github.com/mitkox/esf/internal/tomlx"
 	"github.com/mitkox/esf/internal/verification"
 )
@@ -34,6 +37,7 @@ type Config struct {
 	FactoryVersion string `toml:"factory_version"`
 
 	Cube     cube.Config    `toml:"cube"`
+	Docker   docker.Config  `toml:"docker"`
 	Temporal TemporalConfig `toml:"temporal"`
 	Storage  StorageConfig  `toml:"storage"`
 	Limits   LimitsConfig   `toml:"limits"`
@@ -79,6 +83,9 @@ type Config struct {
 
 // SandboxConfig controls factory-owned sandbox preparation.
 type SandboxConfig struct {
+	// Provider selects the execution fabric: "cubesandbox" (default) or "docker".
+	Provider string `toml:"provider"`
+
 	// BasePackages are installed in EVERY sandbox before the agent harness is
 	// provisioned.
 	//
@@ -247,6 +254,7 @@ func Default() Config {
 		FactoryVersion: Version,
 		SchemaVersion:  ConfigSchemaVersion,
 		Cube:           cube.ConfigFromEnv(),
+		Docker:         docker.ConfigFromEnv(),
 		Temporal: TemporalConfig{
 			HostPort:       "127.0.0.1:7233",
 			Namespace:      "default",
@@ -360,17 +368,83 @@ func applyEnvOverrides(cfg *Config) {
 	if v := envOr("FACTORY_OTEL_ENDPOINT", ""); v != "" {
 		cfg.Observability.OTLPEndpoint = v
 	}
+	if v := envOr("FACTORY_SANDBOX_PROVIDER", ""); v != "" {
+		cfg.Sandbox.Provider = v
+	}
 	// Cube settings come from the environment unless the file set them.
 	if cfg.Cube.APIURL == "" {
 		cfg.Cube = cube.ConfigFromEnv()
+	}
+	if cfg.Docker.Image == "" {
+		envDocker := docker.ConfigFromEnv()
+		if envDocker.Image != "" {
+			cfg.Docker.Image = envDocker.Image
+		}
+		if cfg.Docker.Host == "" && envDocker.Host != "" {
+			cfg.Docker.Host = envDocker.Host
+		}
+		if cfg.Docker.Binary == "" && envDocker.Binary != "" {
+			cfg.Docker.Binary = envDocker.Binary
+		}
+	}
+}
+
+// EffectiveSandboxProvider returns the normalized sandbox provider name
+// ("cubesandbox" or "docker"). Empty defaults to "cubesandbox".
+func (c Config) EffectiveSandboxProvider() string {
+	p := strings.ToLower(strings.TrimSpace(c.Sandbox.Provider))
+	if p == "" {
+		return cube.ProviderName
+	}
+	if p == "cube" {
+		return cube.ProviderName
+	}
+	return p
+}
+
+// DefaultSandboxTemplate returns the default template/image for the configured
+// sandbox provider.
+func (c Config) DefaultSandboxTemplate() string {
+	if c.EffectiveSandboxProvider() == docker.ProviderName {
+		return c.Docker.Image
+	}
+	return c.Cube.TemplateID
+}
+
+// NewSandboxProvider constructs the configured sandbox.Provider.
+func (c Config) NewSandboxProvider(log *slog.Logger) (sandbox.Provider, error) {
+	switch c.EffectiveSandboxProvider() {
+	case docker.ProviderName:
+		dcfg := c.Docker
+		if c.Limits.CommandOutputBytes > 0 {
+			dcfg.CommandOutputBytes = c.Limits.CommandOutputBytes
+		}
+		return docker.New(dcfg, docker.WithLogger(log))
+	case cube.ProviderName:
+		ccfg := c.Cube
+		if c.Limits.CommandOutputBytes > 0 {
+			ccfg.CommandOutputBytes = c.Limits.CommandOutputBytes
+		}
+		return cube.New(ccfg, cube.WithLogger(log))
+	default:
+		return nil, fmt.Errorf("unsupported sandbox.provider %q (supported: %s, %s)", c.Sandbox.Provider, cube.ProviderName, docker.ProviderName)
 	}
 }
 
 // Validate checks the configuration at startup so a missing setting fails
 // immediately rather than in the middle of a run.
 func (c Config) Validate() error {
-	if err := c.Cube.Validate(); err != nil {
-		return err
+	switch c.EffectiveSandboxProvider() {
+	case docker.ProviderName:
+		if err := c.Docker.Validate(); err != nil {
+			return err
+		}
+	case cube.ProviderName:
+		if err := c.Cube.Validate(); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("invalid factory configuration: sandbox.provider %q must be %q or %q", c.Sandbox.Provider, cube.ProviderName, docker.ProviderName)
 	}
 	var problems []string
 	if err := repository.ValidateLocalPaths(c.Repositories.LocalPaths); err != nil {
@@ -454,7 +528,11 @@ func (c Config) Validate() error {
 			if strings.EqualFold(strings.TrimSpace(h.Type), "opencode") && (len(h.PassEnv) != 0 || len(h.ProviderFiles) != 0) {
 				problems = append(problems, fmt.Sprintf("harness %q: opencode cube_egress forbids pass_env and provider_files", name))
 			}
-			if err := validateCredentialControlPlane(c.Cube.APIURL); err != nil {
+			if c.EffectiveSandboxProvider() == docker.ProviderName {
+				if !c.Docker.EgressProxyEnabled() {
+					problems = append(problems, fmt.Sprintf("harness %q: cube_egress requires docker.egress_proxy = true", name))
+				}
+			} else if err := validateCredentialControlPlane(c.Cube.APIURL); err != nil {
 				problems = append(problems, err.Error())
 			}
 		}

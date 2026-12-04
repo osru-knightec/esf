@@ -18,7 +18,6 @@ import (
 	"github.com/mitkox/esf/internal/factoryartifacts"
 	"github.com/mitkox/esf/internal/repository"
 	"github.com/mitkox/esf/internal/sandbox"
-	"github.com/mitkox/esf/internal/sandbox/cube"
 	"github.com/mitkox/esf/internal/verification"
 )
 
@@ -70,14 +69,11 @@ func NewRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 
 	provider := opts.SandboxProvider
 	if provider == nil {
-		if cfg.Limits.CommandOutputBytes > 0 {
-			cfg.Cube.CommandOutputBytes = cfg.Limits.CommandOutputBytes
-		}
-		cubeProvider, err := cube.New(cfg.Cube, cube.WithLogger(log))
+		builtProvider, err := cfg.NewSandboxProvider(log)
 		if err != nil {
-			return nil, fmt.Errorf("build cubesandbox provider: %w", err)
+			return nil, fmt.Errorf("build %s sandbox provider: %w", cfg.EffectiveSandboxProvider(), err)
 		}
-		provider = cubeProvider
+		provider = builtProvider
 	}
 
 	artifactLimit := cfg.Limits.ArtifactBytes
@@ -250,7 +246,7 @@ func (r *Runtime) RunWorker(ctx context.Context) error {
 		slog.String("temporal.namespace", r.Config.Temporal.Namespace),
 		slog.String("task_queue", r.Config.Temporal.TaskQueue),
 		slog.String("sandbox.provider", r.Provider.Name()),
-		slog.String("sandbox.template", r.Config.Cube.TemplateID),
+		slog.String("sandbox.template", r.Config.DefaultSandboxTemplate()),
 		slog.Any("harnesses", r.Harnesses.Names()),
 		slog.String("artifacts", r.Artifacts.Root()),
 	)

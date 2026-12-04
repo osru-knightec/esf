@@ -13,6 +13,26 @@ import (
 // buildCubeInfo returns the non-secret Cube configuration. The API key is
 // deliberately reduced to a presence boolean.
 func (s *Server) buildCubeInfo() CubeInfo {
+	if s.cfg.Factory.EffectiveSandboxProvider() == "docker" {
+		dockerCfg := s.cfg.Factory.Docker
+		proxy := "disabled"
+		if dockerCfg.EgressProxyEnabled() {
+			proxy = dockerCfg.ProxyHost
+			if strings.TrimSpace(proxy) == "" {
+				proxy = "host.docker.internal"
+			}
+		}
+		apiURL := dockerCfg.Host
+		if strings.TrimSpace(apiURL) == "" {
+			apiURL = "local-docker-daemon"
+		}
+		return CubeInfo{
+			APIURL:     apiURL,
+			TemplateID: dockerCfg.Image,
+			Proxy:      proxy,
+			Version:    "docker",
+		}
+	}
 	cube := s.cfg.Factory.Cube
 	proxy := ""
 	if cube.ProxyNodeIP != "" {

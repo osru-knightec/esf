@@ -594,7 +594,7 @@ func (a *Activities) CreateSandbox(ctx context.Context, in CreateSandboxInput) (
 
 	template := in.Template
 	if template == "" {
-		template = a.cfg.Cube.TemplateID
+		template = a.cfg.DefaultSandboxTemplate()
 	}
 	spec := sandbox.Spec{
 		Template: template,
@@ -1365,7 +1365,7 @@ func (a *Activities) WriteEnvironment(ctx context.Context, runID string, extra m
 		"sandbox_provider": a.provider.Name(),
 		"cube_api_url":     a.cfg.Cube.APIURL,
 		"cube_version":     a.cfg.Cube.Version,
-		"sandbox_template": a.cfg.Cube.TemplateID,
+		"sandbox_template": a.cfg.DefaultSandboxTemplate(),
 		"capabilities":     a.provider.Capabilities(),
 		"harnesses":        a.harnesses.Names(),
 		"recorded_at":      time.Now().UTC(),

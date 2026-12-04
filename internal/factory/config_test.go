@@ -11,6 +11,7 @@ import (
 	"github.com/mitkox/esf/internal/tomlx"
 
 	"github.com/mitkox/esf/internal/sandbox/cube"
+	"github.com/mitkox/esf/internal/sandbox/docker"
 )
 
 func TestDefaultConfigIsValid(t *testing.T) {
@@ -419,6 +420,79 @@ func TestEffectiveVersion(t *testing.T) {
 	}
 	if got := (Config{FactoryVersion: "custom"}).effectiveVersion(); got != "custom" {
 		t.Fatalf("effectiveVersion() = %q, want custom", got)
+	}
+}
+
+func TestDockerSandboxProviderConfig(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "factory.toml")
+	body := `
+schema_version = 1
+
+[sandbox]
+provider = "docker"
+base_packages = ["git"]
+
+[docker]
+image = "python:3.12-slim"
+egress_proxy = true
+
+[temporal]
+host_port = "127.0.0.1:7233"
+task_queue = "factory"
+
+[storage]
+data_dir = "` + dir + `/.factory"
+
+[hardening]
+acknowledge_open_egress = true
+
+[harnesses.claude]
+type = "claude"
+binary = "/opt/esf/agents/claude"
+preinstalled = true
+binary_sha256 = "` + strings.Repeat("a", 64) + `"
+model = "claude-sonnet-4-5"
+base_url = "https://api.anthropic.com"
+credential_mode = "cube_egress"
+api_key_env = "ANTHROPIC_API_KEY"
+timeout = "10m"
+
+[verification.default]
+name = "default"
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	// Clear Cube settings to ensure Docker provider does not require Cube.
+	cfg.Cube = cube.Config{}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() failed for docker provider: %v", err)
+	}
+	if cfg.EffectiveSandboxProvider() != docker.ProviderName {
+		t.Fatalf("EffectiveSandboxProvider() = %q", cfg.EffectiveSandboxProvider())
+	}
+	if cfg.DefaultSandboxTemplate() != "python:3.12-slim" {
+		t.Fatalf("DefaultSandboxTemplate() = %q", cfg.DefaultSandboxTemplate())
+	}
+	prov, err := cfg.NewSandboxProvider(nil)
+	if err != nil {
+		t.Fatalf("NewSandboxProvider: %v", err)
+	}
+	if prov.Name() != docker.ProviderName {
+		t.Fatalf("provider.Name() = %q, want %q", prov.Name(), docker.ProviderName)
+	}
+
+	// Disabling docker.egress_proxy while using cube_egress must fail closed.
+	disabled := false
+	cfg.Docker.EgressProxy = &disabled
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "docker.egress_proxy = true") {
+		t.Fatalf("expected egress_proxy validation error, got %v", err)
 	}
 }
 

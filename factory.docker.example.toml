@@ -1,0 +1,101 @@
+# Example ESF operator configuration for macOS / Linux using Docker (or Colima)
+# instead of CubeSandbox.
+#
+# Quick start:
+#   docker pull python:3.12-slim
+#   docker pull alpine/socat:1.8.0.1
+#   cp deployments/dev/temporal/.env.example deployments/dev/temporal/.env
+#   # set a random password in deployments/dev/temporal/.env
+#   make temporal-up
+#   ./bin/factory --config factory.docker.example.toml doctor
+#   ./bin/factory --config factory.docker.example.toml worker
+
+schema_version = 1
+
+[sandbox]
+provider = "docker"
+base_packages = ["git", "ca-certificates", "curl"]
+runtime_allow_out = []
+
+[docker]
+binary        = "docker"
+image         = "python:3.12-slim"
+egress_proxy  = true
+proxy_image   = "alpine/socat:1.8.0.1"
+proxy_host    = "host.docker.internal"
+# Optional: set a non-root user if your image creates one (automatically sets --cap-drop=ALL):
+# user = "1000:1000"
+# Optional: point at Colima's socket if not using default Docker context:
+# host = "unix:///Users/you/.colima/default/docker.sock"
+
+[temporal]
+host_port  = "127.0.0.1:7233"
+tls        = false
+namespace  = "default"
+task_queue = "factory"
+
+[storage]
+data_dir = ".factory"
+
+[limits]
+command_output_bytes = 4194304
+artifact_bytes       = 33554432
+worker_concurrency   = 4
+worker_stop_timeout  = "60s"
+agent_timeout        = "30m"
+verification_timeout = "15m"
+total_timeout        = "90m"
+sandbox_idle_timeout = "60m"
+cpu_milli            = 2000
+memory_mib           = 2048
+
+[hardening]
+# Set to false once every run uses --local-path and an offline pre-built image.
+acknowledge_open_egress = true
+egress_probe = true
+behavior_monitor = true
+trip_severity = "HIGH"
+allow_gate_self_modification = false
+
+[repositories]
+allowed = []
+# Register exact canonical directories for offline --local-path runs:
+local_paths = [
+  # "/Users/you/Documents/git/Cytiva/change-impact-intelligence",
+]
+
+# Example harness using the local L7 egress proxy (API key stays on the host
+# and is injected at the proxy boundary; container sees only a placeholder).
+# Replace binary_sha256 with the actual SHA-256 of the binary in your image.
+[harnesses.opencode2]
+type            = "opencode"
+binary          = "/opt/esf/agents/opencode2"
+preinstalled    = true
+packages        = []
+pass_env        = []
+catalog_cache   = ""
+binary_sha256   = "523b1502d1d556998b0904235cef65eb1d8cf8362b4e2faa7ae7a170c9a44cd4"
+provider        = "openrouter"
+base_url        = "https://openrouter.ai/api/v1"
+model           = "openrouter/<model>"
+timeout         = "30m"
+prompt_mode     = "stdin_file"
+credential_mode = "cube_egress"
+api_key_env     = "OPENROUTER_API_KEY"
+
+[verification.default]
+name = "default"
+
+[[verification.default.steps]]
+id          = "build"
+argv        = ["./build.sh"]
+mandatory   = true
+timeout     = "10m"
+description = "repository build script"
+
+[[verification.default.steps]]
+id          = "unit-tests"
+argv        = ["./test.sh"]
+mandatory   = true
+timeout     = "10m"
+description = "repository test script"
