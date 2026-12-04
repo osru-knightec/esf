@@ -73,8 +73,15 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
+function isLocalRepository(value) {
+  return value.startsWith("local:") || value.startsWith("/");
+}
+
 function workflowCommand({ repository, revision, task, scope, harness, verification, model, review, wait, egress, workspace }) {
-  const lines = ["factory run", `  --repo ${shellQuote(repository)}`, `  --rev ${shellQuote(revision)}`];
+  const repoArg = isLocalRepository(repository)
+    ? `  --local-path ${shellQuote(repository.replace(/^local:/, ""))}`
+    : `  --repo ${shellQuote(repository)}`;
+  const lines = ["factory run", repoArg, `  --rev ${shellQuote(revision)}`];
   if (task.trim()) lines.push(`  --task ${shellQuote(task.trim())}`);
   if (harness) lines.push(`  --agent ${shellQuote(harness)}`);
   if (verification) lines.push(`  --verification ${shellQuote(verification)}`);
@@ -141,8 +148,9 @@ export function DispatchPage() {
   const scopeRepositories = selectedScope?.repositories || [];
   const scopeHarnesses = selectedScope?.harnesses || [];
   const repositoryAllowed = repository
-    ? (allowed.length === 0 || allowed.some((prefix) => repository.startsWith(prefix))) &&
-      (scopeRepositories.length === 0 || scopeRepositories.some((prefix) => repository.startsWith(prefix)))
+    ? isLocalRepository(repository) ||
+      ((allowed.length === 0 || allowed.some((prefix) => repository.startsWith(prefix))) &&
+        (scopeRepositories.length === 0 || scopeRepositories.some((prefix) => repository.startsWith(prefix))))
     : false;
   const harnessAllowed = !effectiveHarness
     ? false

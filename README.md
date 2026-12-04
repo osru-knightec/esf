@@ -126,6 +126,30 @@ A run can also be submitted from a reviewed manifest:
 ./bin/factory apply -f run.toml
 ```
 
+## macOS / Docker local mode (without CubeSandbox)
+
+This fork also includes a Docker/Colima sandbox provider (`[sandbox].provider = "docker"`)
+with a worker-local L7 egress proxy (ephemeral CA, per-sandbox `--internal` Docker network,
+metadata/loopback blocking, and header secret injection) so ESF can run locally on macOS
+or Linux without CubeSandbox:
+
+```sh
+# 1. Pull the egress relay image and build the pilot sandbox image
+docker pull alpine/socat:1.8.0.1
+docker build -f deploy/docker/pilot.Dockerfile -t esf-pilot:latest deploy/docker
+
+# 2. Copy and edit factory.docker.example.toml -> factory.toml
+cp factory.docker.example.toml factory.toml
+
+# 3. Start local Temporal, verify, and run the worker + console
+cp deployments/dev/temporal/.env.example deployments/dev/temporal/.env
+# Set a random database password in deployments/dev/temporal/.env
+make temporal-up
+make build
+./bin/factory doctor
+./bin/factory worker
+```
+
 ## Factory console
 
 The read-only operator console is embedded in the factory binary and reads the

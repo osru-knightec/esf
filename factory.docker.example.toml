@@ -61,7 +61,7 @@ allow_gate_self_modification = false
 allowed = []
 # Register exact canonical directories for offline --local-path runs:
 local_paths = [
-  # "/Users/you/Documents/git/Cytiva/change-impact-intelligence",
+  # "/path/to/your/repo",
 ]
 
 # Example harness using the local L7 egress proxy (API key stays on the host
